@@ -7,10 +7,11 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 
-def get(path):
+def get(path, body=None):
     for attempt in range(6):
         time.sleep(0.35)
-        req = Request('https://api.notion.com/v1/' + path, headers={
+        req = Request('https://api.notion.com/v1/' + path, data=json.dumps(body).encode() if body is not None else None, headers={
+            'Content-Type': 'application/json',
             'Authorization': 'Bearer ' + os.environ['NOTION_TOKEN'],
             'Notion-Version': '2026-12-01',
         })
@@ -23,6 +24,23 @@ def get(path):
             time.sleep(max(float(error.headers.get('Retry-After', 0)), 2 ** attempt))
 
 
+def database_pages(database_id):
+    database = get('databases/' + database_id)
+    sources = database.get('data_sources')
+    if sources is None:
+        raise RuntimeError(f'Missing data sources for database {database_id}')
+    for source in sources:
+        body = {'page_size': 100}
+        while True:
+            result = get(f"data_sources/{source['id']}/query", body)
+            for page in result['results']:
+                if page.get('object') == 'page' and not page.get('archived'):
+                    yield page['id']
+            if not result.get('has_more'):
+                break
+            body['start_cursor'] = result['next_cursor']
+
+
 def children(block_id):
     cursor = ''
     while True:
@@ -32,7 +50,7 @@ def children(block_id):
             if kind == 'child_page':
                 yield block['id']
             elif kind == 'child_database':
-                raise RuntimeError('Database found; configure database export before continuing.')
+                yield from database_pages(block['id'])
             elif block.get('has_children'):
                 yield from children(block['id'])
         if not result.get('has_more'):
